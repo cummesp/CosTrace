@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.141 2026-09-15 (fix: join_requests wasn't being created — the row-id lookup right after insert was itself hitting an RLS rejection; now matched by context+email instead)",
+  "%cCOSTRACE BUILD v5.142 (billing: Cancel subscription button in Profile that cancels the Paddle subscription and shows the real result; downgrade no longer claims success when nothing was cancelled)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -16867,6 +16867,10 @@ function ProfileModal({
   const [saved, setSaved] = useState(false);
   // Voucher / promo code — submitted for manual review, not auto-applied.
   const [voucherCode, setVoucherCode] = useState("");
+  // "Stop billing": cancels the Paddle subscription (by account e-mail) via the
+  // cancel-subscription Edge Function and reports exactly what happened.
+  const [stopStep, setStopStep] = useState("idle"); // idle | confirm | busy
+  const [stopMsg, setStopMsg] = useState(null); // { ok, text }
   const [voucherStatus, setVoucherStatus] = useState(
     user.pending_voucher_code ? "submitted" : "idle"
   ); // idle | submitting | submitted | error
@@ -16901,6 +16905,54 @@ function ProfileModal({
     setPushStatus(
       res.ok ? "granted" : res.reason === "denied" ? "denied" : "default"
     );
+  };
+
+  const stopBilling = async () => {
+    if (ENV !== "production") {
+      setStopMsg({ ok: false, text: "Not available in dev mode." });
+      setStopStep("idle");
+      return;
+    }
+    setStopStep("busy");
+    setStopMsg(null);
+    try {
+      const { data, error } = await sb.functions.invoke("cancel-subscription", {
+        body: { plan: "free" },
+      });
+      let detail = data?.error || null;
+      if (error && !detail) {
+        try {
+          const j = await error.context?.json?.();
+          detail = j?.error || null;
+        } catch (e) {}
+        detail = detail || error.message || "Unknown error";
+      }
+      if (detail) {
+        console.error("cancel-subscription failed", error || data);
+        setStopMsg({ ok: false, text: "Couldn't cancel: " + detail });
+      } else if (data?.cancelled === false) {
+        const why =
+          data.reason === "no_paddle_customer"
+            ? "No billing account was found for " + (user.email || "this e-mail") + ", so there is nothing to cancel."
+            : data.reason === "no_active_subscription"
+            ? "No active subscription was found for " + (user.email || "this e-mail") + "."
+            : "Nothing to cancel.";
+        setStopMsg({ ok: false, text: why });
+      } else {
+        const when = data?.effective_at
+          ? new Date(data.effective_at).toLocaleDateString()
+          : null;
+        setStopMsg({
+          ok: true,
+          text: when
+            ? "Subscription cancelled. Your plan stays active until " + when + ", with no further payments."
+            : "Subscription cancelled. No further payments will be taken.",
+        });
+      }
+    } catch (e) {
+      setStopMsg({ ok: false, text: "Couldn't cancel: " + String(e?.message || e) });
+    }
+    setStopStep("idle");
   };
 
   const save = async () => {
@@ -17227,6 +17279,66 @@ function ProfileModal({
                     Next payment:{" "}
                     {new Date(user.plan_expires_at).toLocaleDateString()}.
                   </>
+                )}
+              </div>
+            )}
+
+            {ENV === "production" && (
+              <div
+                style={{
+                  marginTop: "12px",
+                  paddingTop: "12px",
+                  borderTop: "1px solid var(--border)",
+                }}
+              >
+                <div style={{ fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
+                  Stop billing
+                </div>
+                <div style={{ fontSize: "11px", color: "var(--text3)", marginBottom: "8px" }}>
+                  Cancels your paid subscription so you aren't charged again.
+                  Your plan stays active until the end of the period you've
+                  already paid for.
+                </div>
+                {stopStep === "confirm" ? (
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ fontSize: "12px", padding: "6px 14px", color: "var(--danger)", borderColor: "var(--danger)" }}
+                      onClick={stopBilling}
+                    >
+                      Yes, cancel subscription
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ fontSize: "12px", padding: "6px 14px" }}
+                      onClick={() => setStopStep("idle")}
+                    >
+                      Keep it
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    className="btn btn-secondary"
+                    style={{ fontSize: "12px", padding: "6px 14px" }}
+                    disabled={stopStep === "busy"}
+                    onClick={() => {
+                      setStopMsg(null);
+                      setStopStep("confirm");
+                    }}
+                  >
+                    {stopStep === "busy" ? "Cancelling…" : "Cancel subscription"}
+                  </button>
+                )}
+                {stopMsg && (
+                  <div
+                    style={{
+                      fontSize: "12px",
+                      marginTop: "8px",
+                      color: stopMsg.ok ? "var(--success)" : "var(--danger)",
+                    }}
+                  >
+                    {stopMsg.text}
+                  </div>
                 )}
               </div>
             )}
@@ -21528,6 +21640,7 @@ export default function App() {
     // period (Edge Function "cancel-subscription") so the user never has to
     // visit RevenueCat/Paddle themselves.
     let cancelledAt = null;
+    let nothingCancelled = false;
     if (user?.plan && user.plan !== "free" && ENV === "production") {
       const { data, error } = await sb.functions.invoke("cancel-subscription", {
         body: { plan: planId, earlyBird: !!user?.isEarlyBird },
@@ -21544,6 +21657,7 @@ export default function App() {
       }
       if (data?.cancelled === false) {
         console.warn("cancel-subscription: nothing to cancel", data.reason);
+        nothingCancelled = true;
       }
       cancelledAt = data?.effective_at || null;
     }
@@ -21562,6 +21676,14 @@ export default function App() {
     }));
     setShowUpgrade(false);
     setPage("home");
+    if (nothingCancelled) {
+      notify(
+        "pending",
+        "No active subscription found",
+        "We couldn't find a paid subscription for " + (user?.email || "your e-mail") + ", so no billing was changed. If you are still being charged, use Profile → Billing → Cancel subscription.",
+        ""
+      );
+    }
     notify(
       "pending",
       "Downgrade scheduled",
