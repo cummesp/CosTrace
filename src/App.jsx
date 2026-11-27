@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.141 2026-09-15 (fix: join_requests wasn't being created — the row-id lookup right after insert was itself hitting an RLS rejection; now matched by context+email instead)",
+  "%cCOSTRACE BUILD v5.143 (billing: Free can be chosen even when a paid plan only looks expired, so the Paddle subscription actually gets cancelled; downgrade reports when nothing was cancelled)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -21471,6 +21471,14 @@ export default function App() {
   const { toasts, push: notify, dismiss } = useNotifications();
 
   const userPlan = getEffectiveUserPlan(user);
+  // A paid plan whose stored expiry has passed behaves as Free in the app, but
+  // the Paddle subscription behind it may still be active (renewals not synced
+  // to the profile). On the Plans page keep showing the stored paid plan as
+  // current so "Free" is offered as a real downgrade and actually cancels it.
+  const plansPagePlanId =
+    userPlan.id === "free" && user?.plan && user.plan !== "free" && PLANS[user.plan]
+      ? user.plan
+      : userPlan.id;
   const noAds = user?.noAds || userPlan.id !== "free";
   const ownedFundsCount = funds.filter(
     (f) => !f.archived && f.members.some((m) => m.user_id === user?.id && m.is_admin)
@@ -21528,6 +21536,7 @@ export default function App() {
     // period (Edge Function "cancel-subscription") so the user never has to
     // visit RevenueCat/Paddle themselves.
     let cancelledAt = null;
+    let nothingCancelled = false;
     if (user?.plan && user.plan !== "free" && ENV === "production") {
       const { data, error } = await sb.functions.invoke("cancel-subscription", {
         body: { plan: planId, earlyBird: !!user?.isEarlyBird },
@@ -21544,8 +21553,15 @@ export default function App() {
       }
       if (data?.cancelled === false) {
         console.warn("cancel-subscription: nothing to cancel", data.reason);
+        nothingCancelled = true;
       }
       cancelledAt = data?.effective_at || null;
+      // Stored plan already past its expiry: nothing left to wait for, so make
+      // the profile match what the app already treats it as (Free).
+      if (planId === "free" && userPlan.id === "free") {
+        await sb.from("profiles").update({ plan: "free", plan_expires_at: null }).eq("id", user.id);
+        setUser((u) => ({ ...u, plan: "free", plan_expires_at: null }));
+      }
     }
     const currentExpiry = cancelledAt
       ? new Date(cancelledAt)
@@ -21562,6 +21578,14 @@ export default function App() {
     }));
     setShowUpgrade(false);
     setPage("home");
+    if (nothingCancelled) {
+      notify(
+        "pending",
+        "No active subscription found",
+        "We couldn't find a paid subscription for " + (user?.email || "your e-mail") + ", so no billing was changed. If you are still being charged, please contact support.",
+        ""
+      );
+    }
     notify(
       "pending",
       "Downgrade scheduled",
@@ -24049,7 +24073,7 @@ export default function App() {
           ) : page === "plans" && isDesktop ? (
             <UpgradeModal
               standalone
-              currentPlan={userPlan.id}
+              currentPlan={plansPagePlanId}
               onClose={() => setPage("home")}
               onUpgrade={handleUpgrade}
               noAds={noAds}
@@ -24358,7 +24382,7 @@ export default function App() {
       )}
       {showUpgrade && !isDesktop && (
         <UpgradeModal
-          currentPlan={userPlan.id}
+          currentPlan={plansPagePlanId}
           onClose={() => setShowUpgrade(false)}
           onUpgrade={handleUpgrade}
           noAds={noAds}
