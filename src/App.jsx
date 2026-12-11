@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.143 (billing: Free can be chosen even when a paid plan only looks expired, so the Paddle subscription actually gets cancelled; downgrade reports when nothing was cancelled)",
+  "%cCOSTRACE BUILD v5.144 (fund cards on the overview now show the same balance as the fund screen, withdrawals included)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -19094,11 +19094,18 @@ function Dashboard({
               // initial_amount is already recorded as the first "Investment"
               // transaction, so it's included in the deposits sum below — no
               // need to add it separately (that would double it).
+              // Same formula as the fund detail screen (totalBalance): deposits
+              // minus balance-affecting expenses minus withdrawals. Partner funds
+              // "by expense participation" ignore participants' own expenses.
+              const byContribution = f.fund_type === "partner" && f.payout_mode !== "fixed_ratio";
               const deposited = f.transactions
                 .filter((t) => t.type === "deposit")
                 .reduce((s, t) => s + t.amount, 0);
               const spent = f.transactions
-                .filter((t) => t.type === "expense")
+                .filter((t) => t.type === "expense" && (!byContribution || !t.member_id))
+                .reduce((s, t) => s + t.amount, 0)
+                + f.transactions
+                .filter((t) => t.type === "withdrawal")
                 .reduce((s, t) => s + t.amount, 0);
               return (
                 <div
