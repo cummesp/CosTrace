@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.144 (fund cards on the overview now show the same balance as the fund screen, withdrawals included)",
+  "%cCOSTRACE BUILD v5.145 (password reset link from the Android app now opens costrace.app)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -3220,8 +3220,13 @@ function AuthScreen({ onLogin }) {
     }
     setLoading(true);
     setError("");
+    // Always send the reset link to the real site. Inside the Android app
+    // window.location.origin is https://localhost, which doesn't exist in a
+    // phone browser ("page doesn't exist").
     const { error: err } = await sb.auth.resetPasswordForEmail(form.email, {
-      redirectTo: window.location.origin,
+      redirectTo: /^https?:\/\/(localhost|127\.0\.0\.1)/.test(window.location.origin)
+        ? "https://costrace.app"
+        : window.location.origin,
     });
     setLoading(false);
     if (err) {
