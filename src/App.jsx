@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.146 (plan is now saved by the server from RevenueCat; the browser can no longer write plan columns)",
+  "%cCOSTRACE BUILD v5.147 (joining a ledger by link now goes through the server)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -20900,22 +20900,16 @@ function JoinLedgerModal({ ledgerId, currentUser, onClose, onJoined }) {
 
   useEffect(() => {
     (async () => {
-      const { data: l } = await sb
-        .from("ledgers")
-        .select("id,name,cover")
-        .eq("id", ledgerId)
-        .single();
+      // Server-side preview: the ledger id in the link is the secret. The
+      // database no longer lets non-members read ledgers/members directly.
+      const { data: preview } = await sb.rpc("get_join_preview", { p_ledger: ledgerId });
+      const l = preview?.ledger;
       if (!l) {
         setError("This invite link is invalid or has expired.");
         setLoading(false);
         return;
       }
-
-      // Load all members of this ledger
-      const { data: mems } = await sb
-        .from("ledger_members")
-        .select("*")
-        .eq("ledger_id", ledgerId);
+      const mems = preview.members || [];
 
       // Already a real member?
       const alreadyMember = (mems || []).find(
@@ -20946,40 +20940,17 @@ function JoinLedgerModal({ ledgerId, currentUser, onClose, onJoined }) {
 
   const join = async () => {
     setJoining(true);
-    if (selectedClaim) {
-      // CLAIM — just attach user_id to existing virtual member, preserving all history
-      await sb
-        .from("ledger_members")
-        .update({
-          user_id: currentUser.id,
-          plan: currentUser.plan || "free",
-        })
-        .eq("id", selectedClaim);
-    } else {
-      // NEW member — no virtual match selected
-      const activeCount = (members || []).filter((m) => !m.is_spectator).length;
-      const newShare = parseFloat((100 / (activeCount + 1)).toFixed(2));
-      // Redistribute existing active members
-      const active = (members || []).filter((m) => !m.is_spectator);
-      const updatedShare = parseFloat((100 - newShare).toFixed(2));
-      for (const m of active) {
-        const pct = parseFloat(
-          ((m.share_percent / 100) * updatedShare).toFixed(2)
-        );
-        await sb
-          .from("ledger_members")
-          .update({ share_percent: pct })
-          .eq("id", m.id);
-      }
-      await sb.from("ledger_members").insert({
-        ledger_id: ledgerId,
-        user_id: currentUser.id,
-        display_name:
-          currentUser.full_name || currentUser.email?.split("@")[0] || "Member",
-        share_percent: newShare,
-        is_spectator: false,
-        plan: currentUser.plan || "free",
-      });
+    // Claiming a virtual member or joining as a new member (and re-balancing
+    // everyone's share) is done by the server in one step.
+    const { error: joinErr } = await sb.rpc("join_ledger", {
+      p_ledger: ledgerId,
+      p_claim: selectedClaim || null,
+    });
+    if (joinErr) {
+      console.error("join_ledger failed", joinErr);
+      setJoining(false);
+      setError("Couldn't join this ledger. The invite may be out of date.");
+      return;
     }
     setJoining(false);
     onJoined();
