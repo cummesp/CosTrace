@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.145 (password reset link from the Android app now opens costrace.app)",
+  "%cCOSTRACE BUILD v5.146 (plan is now saved by the server from RevenueCat; the browser can no longer write plan columns)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -99,17 +99,27 @@ function planFromCustomerInfo(customerInfo) {
 // is the authoritative source of truth and will simply confirm these values —
 // this call just avoids making the user wait for the webhook round-trip.
 async function syncEntitlementsToSupabase(userId, customerInfo) {
-  const result = planFromCustomerInfo(customerInfo);
-  await sb
-    .from("profiles")
-    .update({
-      plan: result.plan,
-      plan_expires_at: result.planExpiresAt,
-      payout_pass: result.payoutPass,
-      no_ads: result.noAds,
-    })
-    .eq("id", userId);
-  return result;
+  // The browser is no longer allowed to write plan columns (anyone could give
+  // themselves Gold). The "sync-plan" Edge Function reads the entitlements from
+  // RevenueCat on the server and saves them. If it can't be reached we still
+  // return what RevenueCat told this device, so the UI updates right away; the
+  // RevenueCat webhook / next login will persist it.
+  const local = planFromCustomerInfo(customerInfo);
+  try {
+    const { data, error } = await sb.functions.invoke("sync-plan", { body: {} });
+    if (!error && data && data.plan) {
+      return {
+        plan: data.plan,
+        planExpiresAt: data.planExpiresAt ?? null,
+        payoutPass: !!data.payoutPass,
+        noAds: !!data.noAds,
+      };
+    }
+    console.warn("sync-plan failed, using local result", error);
+  } catch (e) {
+    console.warn("sync-plan error, using local result", e);
+  }
+  return local;
 }
 
 // ── PUSH NOTIFICATIONS ───────────────────────────────────────────────────────
@@ -21571,8 +21581,20 @@ export default function App() {
       // Stored plan already past its expiry: nothing left to wait for, so make
       // the profile match what the app already treats it as (Free).
       if (planId === "free" && userPlan.id === "free") {
-        await sb.from("profiles").update({ plan: "free", plan_expires_at: null }).eq("id", user.id);
-        setUser((u) => ({ ...u, plan: "free", plan_expires_at: null }));
+        try {
+          const { data: sp } = await sb.functions.invoke("sync-plan", { body: {} });
+          if (sp?.plan) {
+            setUser((u) => ({
+              ...u,
+              plan: sp.plan,
+              plan_expires_at: sp.planExpiresAt ?? null,
+              payoutPass: !!sp.payoutPass,
+              noAds: !!sp.noAds,
+            }));
+          }
+        } catch (e) {
+          console.warn("sync-plan after downgrade failed", e);
+        }
       }
     }
     const currentExpiry = cancelledAt
@@ -22810,6 +22832,26 @@ export default function App() {
     };
     setUser(fullUser);
     configureRevenueCat(u.id);
+    // Let the server confirm the plan from RevenueCat (only ever raises it), so a
+    // paid plan shows up even if the RevenueCat webhook missed the purchase.
+    sb.functions
+      .invoke("sync-plan", { body: {} })
+      .then(({ data: sp }) => {
+        if (sp?.plan && sp.plan !== fullUser.plan) {
+          setUser((cur) =>
+            cur && cur.id === u.id
+              ? {
+                  ...cur,
+                  plan: sp.plan,
+                  plan_expires_at: sp.planExpiresAt ?? null,
+                  payoutPass: !!sp.payoutPass,
+                  noAds: !!sp.noAds,
+                }
+              : cur
+          );
+        }
+      })
+      .catch(() => {});
     await loadLedgers(u.id);
     await loadFunds(u.id);
     await loadJoinRequests(u.id);
