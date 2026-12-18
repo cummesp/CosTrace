@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.147 (joining a ledger by link now goes through the server)",
+  "%cCOSTRACE BUILD v5.148 (other members profiles are read from a public view; email and date of birth stay private)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -22026,7 +22026,7 @@ export default function App() {
     ];
     if (userIds.length > 0) {
       const { data: profs } = await sb
-        .from("profiles")
+        .from("profiles_public")
         .select("id,avatar,full_name,plan")
         .in("id", userIds);
       const profMap = Object.fromEntries((profs || []).map((p) => [p.id, p]));
@@ -23266,7 +23266,7 @@ export default function App() {
       ...new Set(l.members.map((m) => m.user_id).filter(Boolean)),
     ];
     if (userIds.length > 0) {
-      sb.from("profiles")
+      sb.from("profiles_public")
         .select("id,avatar,full_name,plan")
         .in("id", userIds)
         .then(({ data: profs }) => {
