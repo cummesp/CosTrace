@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.148 (other members profiles are read from a public view; email and date of birth stay private)",
+  "%cCOSTRACE BUILD v5.149 (Google sign-in in the Android app uses the native account chooser)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -3836,7 +3836,66 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function GoogleSignInButton({ onError, fallback }) {
+// Inside the Android app (Capacitor) Google blocks its web sign-in page in the
+// WebView, so there we use the native Google account chooser through the
+// SocialLogin plugin and hand the ID token to Supabase. The plugin is reached
+// via Capacitor.registerPlugin, so the website build needs no extra package.
+const isNativeApp = () => {
+  try { return !!window.Capacitor?.isNativePlatform?.(); } catch (_) { return false; }
+};
+let _socialLogin = null;
+function NativeGoogleButton({ onError }) {
+  const [busy, setBusy] = useState(false);
+  const click = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (!_socialLogin) _socialLogin = window.Capacitor.registerPlugin("SocialLogin");
+      await _socialLogin.initialize({
+        google: { webClientId: GOOGLE_CLIENT_ID, mode: "online", skipAuthOnlyAuthorizationAfterSignIn: true },
+      });
+      const rawNonce = crypto.randomUUID() + crypto.randomUUID();
+      const hashedNonce = await sha256Hex(rawNonce);
+      const res = await _socialLogin.login({ provider: "google", options: { nonce: hashedNonce } });
+      const idToken = res?.result?.idToken;
+      if (!idToken) throw new Error("Google did not return a sign-in token.");
+      let hasNonce = true;
+      try {
+        const claims = JSON.parse(atob(idToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+        hasNonce = !!claims.nonce;
+      } catch (_) {}
+      const { error } = await sb.auth.signInWithIdToken({
+        provider: "google",
+        token: idToken,
+        ...(hasNonce ? { nonce: rawNonce } : {}),
+      });
+      if (error) throw error;
+    } catch (e) {
+      const msg = String(e?.message || e || "");
+      if (!/cancel/i.test(msg)) onError && onError("Google sign-in failed: " + msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button onClick={click} disabled={busy}
+      style={{ width: "100%", padding: "14px", borderRadius: "14px", border: "1.5px solid #e5e7eb", background: "white", fontSize: "15px", fontWeight: "700", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px", fontFamily: "inherit", color: "#0f172a", opacity: busy ? 0.6 : 1 }}>
+      <svg width="20" height="20" viewBox="0 0 24 24">
+        <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+        <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+        <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
+        <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+      </svg>
+      {busy ? "Please wait..." : "Continue with Google"}
+    </button>
+  );
+}
+
+function GoogleSignInButton(props) {
+  return isNativeApp() ? <NativeGoogleButton onError={props.onError} /> : <WebGoogleSignInButton {...props} />;
+}
+
+function WebGoogleSignInButton({ onError, fallback }) {
   const boxRef = useRef(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
