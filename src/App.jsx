@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Purchases, ErrorCode } from "@revenuecat/purchases-js";
 
 console.log(
-  "%cCOSTRACE BUILD v5.149 (Google sign-in in the Android app uses the native account chooser)",
+  "%cCOSTRACE BUILD v5.149 (Google sign-in in the Android app uses the native account chooser; in-app update prompt)",
   "background:#111;color:#42C3E6;font-weight:bold;padding:4px 8px;border-radius:4px;"
 );
 
@@ -3888,6 +3888,45 @@ function NativeGoogleButton({ onError }) {
       </svg>
       {busy ? "Please wait..." : "Continue with Google"}
     </button>
+  );
+}
+
+// Android app only: asks Google Play for a "flexible" in-app update (downloads in
+// the background), then shows a small bar to restart once it is ready.
+let _appUpdate = null;
+function AppUpdateWatcher() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let handle = null;
+    let dead = false;
+    (async () => {
+      try {
+        if (!_appUpdate) _appUpdate = window.Capacitor.registerPlugin("AppUpdate");
+        handle = await _appUpdate.addListener("onFlexibleUpdateStateChange", (st) => {
+          if (st?.installStatus === 11) setReady(true); // DOWNLOADED
+        });
+        const info = await _appUpdate.getAppUpdateInfo();
+        if (dead) return;
+        if (info?.installStatus === 11) { setReady(true); return; }
+        if (info?.updateAvailability === 2 && info?.flexibleUpdateAllowed) {
+          await _appUpdate.startFlexibleUpdate();
+        }
+      } catch (e) {
+        console.warn("In-app update check skipped", e);
+      }
+    })();
+    return () => { dead = true; try { handle && handle.remove(); } catch (_) {} };
+  }, []);
+  if (!ready) return null;
+  return (
+    <div style={{ position: "fixed", left: 12, right: 12, bottom: 16, zIndex: 99999, background: "#0f172a", color: "white", borderRadius: 14, padding: "12px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, boxShadow: "0 8px 24px rgba(0,0,0,.3)", fontSize: 14, fontWeight: 600 }}>
+      <span>A new version is ready.</span>
+      <button onClick={() => { try { _appUpdate.completeFlexibleUpdate(); } catch (_) {} }}
+        style={{ background: "#DC2626", color: "white", border: "none", borderRadius: 10, padding: "8px 14px", fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>
+        Restart
+      </button>
+    </div>
   );
 }
 
@@ -23869,6 +23908,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <AppUpdateWatcher />
       <div className="layout">
         <aside className="sidebar">
           <div
