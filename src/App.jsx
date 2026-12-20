@@ -3843,6 +3843,16 @@ async function sha256Hex(str) {
 const isNativeApp = () => {
   try { return !!window.Capacitor?.isNativePlatform?.(); } catch (_) { return false; }
 };
+// Capacitor's JS runtime is not bundled in this web app, so registerPlugin may
+// not exist; the native bridge still exposes every installed plugin under
+// window.Capacitor.Plugins, which we use as the fallback.
+const nativePlugin = (name) => {
+  const C = window.Capacitor;
+  if (typeof C?.registerPlugin === "function") return C.registerPlugin(name);
+  const p = C?.Plugins?.[name];
+  if (!p) throw new Error("Native plugin " + name + " is not part of this app build.");
+  return p;
+};
 let _socialLogin = null;
 function NativeGoogleButton({ onError }) {
   const [busy, setBusy] = useState(false);
@@ -3850,7 +3860,7 @@ function NativeGoogleButton({ onError }) {
     if (busy) return;
     setBusy(true);
     try {
-      if (!_socialLogin) _socialLogin = window.Capacitor.registerPlugin("SocialLogin");
+      if (!_socialLogin) _socialLogin = nativePlugin("SocialLogin");
       await _socialLogin.initialize({
         google: { webClientId: GOOGLE_CLIENT_ID, mode: "online", skipAuthOnlyAuthorizationAfterSignIn: true },
       });
@@ -3902,7 +3912,7 @@ function AppUpdateWatcher() {
     let dead = false;
     (async () => {
       try {
-        if (!_appUpdate) _appUpdate = window.Capacitor.registerPlugin("AppUpdate");
+        if (!_appUpdate) _appUpdate = nativePlugin("AppUpdate");
         handle = await _appUpdate.addListener("onFlexibleUpdateStateChange", (st) => {
           if (st?.installStatus === 11) setReady(true); // DOWNLOADED
         });
